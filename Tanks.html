@@ -1,0 +1,218 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Artillery Game: Full Destruction</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: linear-gradient(to bottom, #001f3f, #8b0000, #ff4500);
+            color: white;
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+        }
+        .ui { position: absolute; top: 15px; width: 100%; display: flex; justify-content: space-around; pointer-events: none; }
+        .card { background: rgba(0,0,0,0.7); padding: 15px; border-radius: 12px; border: 2px solid #444; min-width: 180px; text-align: center; }
+        .turn { font-size: 24px; font-weight: bold; text-shadow: 0 0 10px #000; }
+        .power-bar { width: 100%; height: 10px; background: #222; border-radius: 5px; margin-top: 8px; overflow: hidden; }
+        .power-fill { height: 100%; background: linear-gradient(to right, #00ff88, #ffff00, #ff0000); width: 0%; transition: width 0.1s; }
+        .footer { position: fixed; bottom: 10px; width: 100%; text-align: center; color: #ddd; font-size: 14px; text-shadow: 1px 1px 2px #000; }
+        b { color: #ffff00; }
+    </style>
+</head>
+<body>
+
+<div class="ui">
+    <div class="card" id="p1-card">
+        <span id="p1-display-name">USA</span><br>
+        HP: <span id="p1-hp">100</span> | Fuel: <span id="p1-fuel">10</span><br>
+        ANG: <span id="p1-ang">45</span>°
+        <div class="power-bar"><div id="p1-bar" class="power-fill"></div></div>
+    </div>
+    <div class="turn" id="turn-msg">LOADING...</div>
+    <div class="card" id="p2-card">
+        <span id="p2-display-name">IRAN</span><br>
+        HP: <span id="p2-hp">100</span> | Fuel: <span id="p2-fuel">10</span><br>
+        ANG: <span id="p2-ang">135</span>°
+        <div class="power-bar"><div id="p2-bar" class="power-fill"></div></div>
+    </div>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<div class="footer">
+    <b>← →</b> Move | <b>↑ ↓</b> Angle | <b>Q / E</b> Power | <b>SPACE</b> Fire
+</div>
+
+<script>
+// ===== SETUP & NAMES =====
+let p1Name = prompt("Player 1 Name:", "USA") || "USA";
+let p2Name = prompt("Player 2 Name:", "IRAN") || "IRAN";
+document.getElementById("p1-display-name").innerText = p1Name;
+document.getElementById("p2-display-name").innerText = p2Name;
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+// ===== SOUNDS =====
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playSnd(freq, dur, type="sine") {
+    let osc = audioCtx.createOscillator();
+    let gain = audioCtx.createGain();
+    osc.type = type; osc.frequency.value = freq;
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+}
+
+// ===== GAME STATE =====
+const gravity = 0.2;
+let terrain = [];
+let currentPlayer = 0;
+let bullet = null;
+let chargingUp = false;
+let chargingDown = false;
+
+const players = [
+    { x: 200, y: 0, angle: 45, power: 10, hp: 100, fuel: 10, color: "#00ff88", name: p1Name },
+    { x: canvas.width - 200, y: 0, angle: 135, power: 10, hp: 100, fuel: 10, color: "#ff3333", name: p2Name }
+];
+
+function initTerrain() {
+    let base = canvas.height - 250;
+    for (let x = 0; x < canvas.width; x++) {
+        terrain[x] = base + Math.sin(x * 0.01) * 70 + Math.sin(x * 0.03) * 20;
+    }
+}
+
+function explode(ex, ey) {
+    playSnd(60, 0.5, "square");
+    let radius = 50;
+
+    // Destruct Environment
+    for (let x = Math.floor(ex - radius); x < Math.floor(ex + radius); x++) {
+        if (x >= 0 && x < canvas.width) {
+            let dist = Math.abs(x - ex);
+            let depth = Math.sqrt(Math.max(0, radius**2 - dist**2));
+            terrain[x] += depth * 0.8; 
+        }
+    }
+
+    // Damage Players
+    players.forEach((p, i) => {
+        let d = Math.hypot(p.x - ex, p.y - ey);
+        if (d < radius) {
+            p.hp = Math.max(0, p.hp - (radius - d));
+            document.getElementById(`p${i+1}-hp`).innerText = Math.floor(p.hp);
+            if (p.hp <= 0) { alert(players[i===0?1:0].name + " WINS!"); location.reload(); }
+        }
+    });
+}
+
+function nextTurn() {
+    currentPlayer = currentPlayer === 0 ? 1 : 0;
+    let msg = document.getElementById("turn-msg");
+    msg.innerText = players[currentPlayer].name + "'s TURN";
+    msg.style.color = players[currentPlayer].color;
+}
+
+function update() {
+    let p = players[currentPlayer];
+    if (chargingUp) p.power = Math.min(25, p.power + 0.15);
+    if (chargingDown) p.power = Math.max(5, p.power - 0.15);
+
+    // Update UI Stats
+    document.getElementById(`p${currentPlayer+1}-ang`).innerText = p.angle;
+    document.getElementById(`p${currentPlayer+1}-fuel`).innerText = p.fuel;
+    let pPercent = ((p.power - 5) / 20) * 100;
+    document.getElementById(`p${currentPlayer+1}-bar`).style.width = pPercent + "%";
+
+    players.forEach(pl => { pl.y = terrain[Math.floor(pl.x)] - 5; });
+
+    if (bullet) {
+        bullet.x += bullet.vx;
+        bullet.vy += gravity;
+        bullet.y += bullet.vy;
+
+        // FIX: Freeze/Glitch check (Bounds)
+        if (bullet.x < 0 || bullet.x >= canvas.width || bullet.y > canvas.height) {
+            bullet = null;
+            nextTurn();
+        } else if (bullet.y >= terrain[Math.floor(bullet.x)]) {
+            explode(bullet.x, bullet.y);
+            bullet = null;
+            nextTurn();
+        }
+    }
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Draw Destructible Terrain
+    ctx.fillStyle = "#2d5a27";
+    ctx.strokeStyle = "#4fff4f";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, canvas.height);
+    for (let x = 0; x < terrain.length; x++) { ctx.lineTo(x, terrain[x]); }
+    ctx.lineTo(canvas.width, canvas.height);
+    ctx.fill();
+    ctx.stroke();
+
+    // Draw Players
+    players.forEach((p, i) => {
+        ctx.fillStyle = p.color;
+        ctx.shadowBlur = (i === currentPlayer) ? 15 : 0;
+        ctx.shadowColor = p.color;
+        ctx.fillRect(p.x - 12, p.y - 8, 24, 12);
+        
+        let rad = p.angle * Math.PI / 180;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - 4);
+        ctx.lineTo(p.x + Math.cos(rad)*20, p.y - 4 - Math.sin(rad)*20);
+        ctx.strokeStyle = "white";
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+    });
+
+    if (bullet) {
+        ctx.fillStyle = "yellow";
+        ctx.beginPath();
+        ctx.arc(bullet.x, bullet.y, 5, 0, Math.PI*2);
+        ctx.fill();
+    }
+}
+
+// ===== CONTROLS =====
+window.addEventListener("keydown", e => {
+    if (bullet) return;
+    let p = players[currentPlayer];
+
+    if (e.key === "ArrowUp") p.angle = Math.min(180, p.angle + 2);
+    if (e.key === "ArrowDown") p.angle = Math.max(0, p.angle - 2);
+    if (e.key === "ArrowLeft" && p.fuel > 0) { p.x -= 15; p.fuel--; }
+    if (e.key === "ArrowRight" && p.fuel > 0) { p.x += 15; p.fuel--; }
+    if (e.key.toLowerCase() === "q") chargingUp = true;
+    if (e.key.toLowerCase() === "e") chargingDown = true;
+
+    if (e.key === " " && !bullet) {
+        playSnd(200, 0.2);
+        let rad = p.angle * Math.PI / 180;
+        bullet = { x: p.x, y: p.y - 10, vx: Math.cos(rad) * p.power, vy: -Math.sin(rad) * p.power };
+    }
+});
+
+window.addEventListener("keyup", e => {
+    if (e.key.toLowerCase() === "q") chargingUp = false;
+    if (e.key.toLowerCase() === "e") chargingDown = false;
+});
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+initTerrain();
+nextTurn();
+loop();
+</script>
+</body>
+</html>
