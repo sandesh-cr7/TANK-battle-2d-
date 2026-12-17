@@ -1,5 +1,6 @@
 # TANK-battle-2d-
-alert: you can play this in pc only 
+alert: you can play this in pc only
+
 steps to play 
 1. DOWNLOAD THE REPOSITORY
 2. READ THE README FILE
